@@ -29,7 +29,7 @@ var app=/${APP_USER_AGENT}/.test(navigator.userAgent||"")||!!(w.Capacitor&&w.Cap
 if(!app)return;
 d.dataset.app="1";
 function needsWelcome(){
-if(/^\\/(welcome|login|privacy|delete-account|display)(\\/|$)/.test(location.pathname))return false;
+if(/^\\/(welcome|login|reset-password|privacy|delete-account|display)(\\/|$)/.test(location.pathname))return false;
 if(localStorage.getItem("${WELCOMED_KEY}")||localStorage.getItem("dayboard:guest-data:v2"))return false;
 for(var i=0;i<localStorage.length;i++){var k=localStorage.key(i);if(k&&/^sb-.*-auth-token$/.test(k))return false;}
 return true;}

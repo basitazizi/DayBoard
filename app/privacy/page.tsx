@@ -36,7 +36,7 @@ export default function PrivacyPage() {
         <Section title="What DayBoard keeps">
           <ul className="grid gap-2">
             <li>
-              <strong>Your account:</strong> your email address, password (stored only in scrambled form by our sign-in provider) and display name.
+              <strong>Your account:</strong> your email address, password (stored only in scrambled form by our sign-in provider) and display name. If you sign in with Google, we receive only your name, email address and profile picture from Google; DayBoard never sees your Google password.
             </li>
             <li>
               <strong>What you add:</strong> tasks, calendar events, classes, assignments, exams, grades, habits, notes and focus sessions.

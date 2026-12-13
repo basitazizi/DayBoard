@@ -4,14 +4,16 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { FormEvent, useEffect, useState } from "react";
 import { ArrowLeft, CalendarDays, Eye, EyeOff, Plus, Sparkles } from "lucide-react";
+import { GoogleButton } from "./google-button";
 import { LogoMark } from "./logo-mark";
 import { useSupabaseAuth } from "@/lib/auth";
 import { markWelcomed } from "@/lib/app-entry";
+import { parseAuthCallback, RESET_PASSWORD_PATH } from "@/lib/auth-links";
 import { localTimezone } from "@/lib/date-utils";
 import { supabase } from "@/lib/supabase";
 import { Button, Field, Notice, Segmented, TextInput } from "./ui";
 
-type AuthMode = "signin" | "signup";
+type AuthMode = "signin" | "signup" | "reset";
 
 export function LoginPage() {
   const router = useRouter();
@@ -33,9 +35,24 @@ export function LoginPage() {
   }, [auth.loading, auth.user, router]);
 
   // Opened from the Welcome screen's "Create an account" button: start on Sign up.
+  // Also shows why someone landed here: their account was just deleted, or Google sign-in came back with an error.
   useEffect(() => {
-    if (new URLSearchParams(window.location.search).get("mode") === "signup") setMode("signup");
+    const query = new URLSearchParams(window.location.search);
+    const requested = query.get("mode");
+    if (requested === "signup" || requested === "reset") setMode(requested);
+    if (query.get("deleted") === "1") setMessage("Your account and all its data were deleted. You can create a new account with the same email any time.");
+    const callback = parseAuthCallback(window.location.href);
+    if (callback.kind === "error") {
+      setError(callback.message);
+      window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search);
+    }
   }, []);
+
+  function switchMode(next: AuthMode) {
+    setMode(next);
+    setError(null);
+    setMessage(null);
+  }
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -45,6 +62,23 @@ export function LoginPage() {
 
     const normalizedEmail = email.trim();
     const normalizedName = displayName.trim().slice(0, 80);
+
+    if (mode === "reset") {
+      const { error: resetError } = await supabase.auth.resetPasswordForEmail(normalizedEmail, { redirectTo: `${window.location.origin}${RESET_PASSWORD_PATH}` });
+      setSubmitting(false);
+      // Same message whether or not an account exists, so this form can't be used to find out who has one.
+      if (resetError && /rate|security purposes|seconds/i.test(resetError.message)) {
+        setError("Too many reset emails were requested. Wait a minute, then try again.");
+        return;
+      }
+      if (resetError && resetError.status !== undefined && resetError.status >= 500) {
+        setError("Couldn't send the reset email right now. Please try again in a moment.");
+        return;
+      }
+      setMessage(`If there's a DayBoard account for ${normalizedEmail}, a link to reset your password is on its way. Check your inbox and spam folder.`);
+      return;
+    }
+
     if (mode === "signup" && !normalizedName) {
       setSubmitting(false);
       setError("Enter a display name.");
@@ -99,24 +133,42 @@ export function LoginPage() {
               <ArrowLeft className="h-4 w-4" />
               Continue without an account
             </Link>
-            <h1 className="text-3xl font-bold tracking-[-0.02em]">{mode === "signin" ? "Welcome back" : "Create your account"}</h1>
-            <p className="mb-6 mt-2 text-ink-2">{mode === "signin" ? "Sign in to see your DayBoard on every device." : "Your account keeps your data in sync across your phone, laptop and wall display."}</p>
+            <h1 className="text-3xl font-bold tracking-[-0.02em]">{mode === "signin" ? "Welcome back" : mode === "signup" ? "Create your account" : "Reset your password"}</h1>
+            <p className="mb-6 mt-2 text-ink-2">
+              {mode === "signin" ? "Sign in to see your DayBoard on every device." : mode === "signup" ? "Your account keeps your data in sync across your phone, laptop and wall display." : "Enter the email you use for DayBoard and we'll send you a link to choose a new password."}
+            </p>
 
-            <Segmented
-              label="Sign in or sign up"
-              className="mb-5 w-full [&>button]:flex-1"
-              value={mode}
-              onChange={(next) => {
-                setMode(next);
-                setError(null);
-              }}
-              options={[
-                { value: "signin", label: "Sign in" },
-                { value: "signup", label: "Sign up" }
-              ]}
-            />
+            {mode === "reset" ? null : (
+              <Segmented
+                label="Sign in or sign up"
+                className="mb-5 w-full [&>button]:flex-1"
+                value={mode}
+                onChange={switchMode}
+                options={[
+                  { value: "signin", label: "Sign in" },
+                  { value: "signup", label: "Sign up" }
+                ]}
+              />
+            )}
 
             <form onSubmit={submit} className="grid gap-4 rounded-card border border-line bg-surface p-5 shadow-card">
+              {mode === "reset" ? null : (
+                <>
+                  <GoogleButton
+                    label={mode === "signup" ? "Sign up with Google" : "Continue with Google"}
+                    disabled={submitting}
+                    onError={(next) => {
+                      setMessage(null);
+                      setError(next);
+                    }}
+                  />
+                  <div className="flex items-center gap-3 text-[12px] font-semibold uppercase tracking-[0.08em] text-ink-3" aria-hidden="true">
+                    <span className="h-px flex-1 bg-line" />
+                    or
+                    <span className="h-px flex-1 bg-line" />
+                  </div>
+                </>
+              )}
               {mode === "signup" ? (
                 <Field label="Display name">
                   <TextInput value={displayName} onChange={(event) => setDisplayName(event.target.value)} required maxLength={80} placeholder="Your name" autoComplete="name" />
@@ -125,19 +177,31 @@ export function LoginPage() {
               <Field label="Email">
                 <TextInput value={email} onChange={(event) => setEmail(event.target.value)} type="email" required placeholder="you@example.com" autoComplete="email" />
               </Field>
-              <Field label="Password">
-                <div className="relative">
-                  <TextInput value={password} onChange={(event) => setPassword(event.target.value)} type={showPassword ? "text" : "password"} required minLength={6} placeholder="At least 6 characters" autoComplete={mode === "signin" ? "current-password" : "new-password"} className="pr-11" />
-                  <button type="button" onClick={() => setShowPassword((value) => !value)} className="absolute right-1 top-1 grid h-9 w-9 place-items-center rounded-lg text-ink-2 hover:bg-track" aria-label={showPassword ? "Hide password" : "Show password"}>
-                    {showPassword ? <EyeOff className="h-[18px] w-[18px]" /> : <Eye className="h-[18px] w-[18px]" />}
-                  </button>
-                </div>
-              </Field>
+              {mode === "reset" ? null : (
+                <Field label="Password">
+                  <div className="relative">
+                    <TextInput value={password} onChange={(event) => setPassword(event.target.value)} type={showPassword ? "text" : "password"} required minLength={6} placeholder="At least 6 characters" autoComplete={mode === "signin" ? "current-password" : "new-password"} className="pr-11" />
+                    <button type="button" onClick={() => setShowPassword((value) => !value)} className="absolute right-1 top-1 grid h-9 w-9 place-items-center rounded-lg text-ink-2 hover:bg-track" aria-label={showPassword ? "Hide password" : "Show password"}>
+                      {showPassword ? <EyeOff className="h-[18px] w-[18px]" /> : <Eye className="h-[18px] w-[18px]" />}
+                    </button>
+                  </div>
+                </Field>
+              )}
+              {mode === "signin" ? (
+                <button type="button" onClick={() => switchMode("reset")} className="-mt-2 justify-self-end text-[13px] font-semibold text-ink-2 underline-offset-2 hover:text-ink hover:underline">
+                  Forgot password?
+                </button>
+              ) : null}
               {error ? <Notice tone="rose">{error}</Notice> : null}
               {message ? <Notice tone="green">{message}</Notice> : null}
               <Button type="submit" variant="primary" size="lg" disabled={submitting}>
-                {submitting ? "Please wait…" : mode === "signin" ? "Sign in" : "Create account"}
+                {submitting ? "Please wait…" : mode === "signin" ? "Sign in" : mode === "signup" ? "Create account" : "Send reset link"}
               </Button>
+              {mode === "reset" ? (
+                <button type="button" onClick={() => switchMode("signin")} className="justify-self-center text-sm font-semibold text-ink-2 hover:text-ink">
+                  Back to sign in
+                </button>
+              ) : null}
             </form>
           </div>
         </section>

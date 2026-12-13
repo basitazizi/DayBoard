@@ -3,13 +3,18 @@
 import type { Session, User } from "@supabase/supabase-js";
 import { useEffect, useMemo, useState } from "react";
 import { DAYBOARD_AUTH_CHANGED_EVENT } from "./local-data";
+import { insideNativeApp, installNativeAuthListener } from "./native-auth";
 import { supabase } from "./supabase";
 
 const GUEST_DISPLAY_NAME_KEY = "dayboard:guest-display-name";
 
+/** The name chosen at sign-up, or for Google accounts (which don't have one yet) the name on the Google account. */
 function metadataDisplayName(user: User | null) {
-  const value = user?.user_metadata?.display_name;
-  return typeof value === "string" ? value.trim().slice(0, 80) : "";
+  const metadata = user?.user_metadata ?? {};
+  for (const value of [metadata.display_name, metadata.full_name, metadata.name]) {
+    if (typeof value === "string" && value.trim()) return value.trim().slice(0, 80);
+  }
+  return "";
 }
 
 function notifyLocalDataAuthChanged() {
@@ -27,6 +32,9 @@ export function useSupabaseAuth() {
     let mounted = true;
 
     setGuestDisplayName(window.localStorage.getItem(GUEST_DISPLAY_NAME_KEY)?.trim().slice(0, 80) ?? "");
+
+    // In the app, catch the link back from Google sign-in wherever the person lands (it's a no-op on the website).
+    if (insideNativeApp()) void installNativeAuthListener();
 
     supabase.auth.getSession().then(({ data }) => {
       if (!mounted) return;

@@ -1,7 +1,7 @@
 "use client";
 
 import { ArrowDown, ArrowUp, Bell, Camera, Check, Cloud, Download, Upload, HardDrive, ImagePlus, Lock, LogOut, Monitor, PartyPopper, RotateCcw, Trash2 } from "lucide-react";
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { useAssistantStatus } from "@/lib/assistant-client";
 import { supabase } from "@/lib/supabase";
 import { countBackupItems, downloadBackup, readBackup, stageBackup } from "@/lib/backup";
@@ -14,7 +14,7 @@ import { useTheme, type Density, type TextSize, type ThemeMode } from "@/lib/the
 import { useApp } from "../app-context";
 import { Page } from "../app-shell";
 import { Avatar } from "../avatar";
-import { Button, Card, CardHeader, Chip, Field, IconButton, Label, Notice, Row, Segmented, SelectInput, TextInput, Toggle } from "../ui";
+import { Button, Card, CardHeader, Chip, Field, IconButton, Label, Notice, Row, Segmented, SelectInput, Sheet, TextInput, Toggle } from "../ui";
 import { CanvasImportCard } from "../canvas-settings";
 
 type Tab = "profile" | "appearance" | "dashboard" | "general";
@@ -367,6 +367,40 @@ function ProfileTab() {
   );
 }
 
+/** Local copies of the person's data, removed from this device after their account is deleted. */
+const LOCAL_DATA_KEYS = ["dayboard:guest-data:v2", "dayboard:prefs", "dayboard:profile", "dayboard:wallpaper", "dayboard:focus-history", "dayboard-focus-session", "dayboard:reminders-sent", "dayboard:native-reminders", "dayboard:guest-display-name"];
+
+/**
+ * Asks the server to delete the account (it holds the key that can remove sign-in accounts).
+ * Falls back to the older database function only when the server isn't set up for it yet.
+ */
+async function deleteAccountOnServer(): Promise<string | null> {
+  const { data } = await supabase.auth.getSession();
+  const token = data.session?.access_token;
+  if (!token) return "You're signed out. Sign in again, then delete your account.";
+
+  let status = 0;
+  try {
+    const response = await fetch("/api/account/delete", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ confirm: "DELETE" }),
+      cache: "no-store"
+    });
+    if (response.ok) return null;
+    status = response.status;
+  } catch {
+    return "Couldn't reach DayBoard. Check your connection and try again.";
+  }
+
+  if (status === 401) return "Your sign-in has expired. Sign in again, then delete your account.";
+  if (status !== 503) return "Your account could not be deleted. Please try again.";
+
+  const { error: rpcError } = await supabase.rpc("delete_my_account");
+  if (!rpcError) return null;
+  return /function|schema cache|not find/i.test(rpcError.message) ? "Account deletion isn't set up on the server yet. Please contact DayBoard support." : "Your account could not be deleted. Please try again.";
+}
+
 /** Permanently deletes the signed-in account and everything in it. Google Play requires this for apps with sign-up. */
 function DeleteAccountCard() {
   const { auth } = useApp();
@@ -374,55 +408,79 @@ function DeleteAccountCard() {
   const [typed, setTyped] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const confirmed = typed.trim().toUpperCase() === "DELETE";
+
+  const close = useCallback(() => {
+    if (busy) return;
+    setOpen(false);
+    setTyped("");
+    setError("");
+  }, [busy]);
 
   async function remove() {
+    if (!confirmed || busy) return;
     setBusy(true);
     setError("");
-    const { error: rpcError } = await supabase.rpc("delete_my_account");
-    if (rpcError) {
+    const failure = await deleteAccountOnServer();
+    if (failure) {
       setBusy(false);
-      setError(/function|schema cache|not find/i.test(rpcError.message) ? "Account deletion isn't set up on the server yet. The site owner needs to run the delete-account database setup." : "Your account could not be deleted. Please try again.");
+      setError(failure);
       return;
     }
+    // The account and its sessions are already gone on the server; this only clears the copy on this device.
+    await supabase.auth.signOut({ scope: "local" }).catch(() => undefined);
+    // Signing out makes the app save its in-memory settings once more, so wait for that before wiping this device.
+    await new Promise((resolve) => window.setTimeout(resolve, 150));
     try {
-      for (const key of ["dayboard:guest-data:v2", "dayboard:prefs", "dayboard:profile", "dayboard:wallpaper", "dayboard:focus-history", "dayboard-focus-session", "dayboard:reminders-sent", "dayboard:native-reminders"]) localStorage.removeItem(key);
+      for (const key of LOCAL_DATA_KEYS) localStorage.removeItem(key);
     } catch {
       // Nothing stored.
     }
-    await auth.signOut();
-    window.location.assign("/?deleted=1");
+    window.location.assign("/login?deleted=1");
   }
 
   return (
     <Card>
       <CardHeader title="Delete account" />
       <p className="-mt-1.5 text-[13px] text-ink-2">Permanently deletes your account and everything in it: tasks, calendar, classes, grades, habits, notes, focus history and profile. This can't be undone. You may want to download a backup first (Settings → General).</p>
-      {open ? (
-        <div className="mt-3 grid gap-3">
-          <Field label='Type DELETE to confirm'>
-            <TextInput value={typed} onChange={(event) => setTyped(event.target.value)} autoComplete="off" placeholder="DELETE" />
-          </Field>
-          <div className="flex flex-wrap gap-2.5">
-            <Button variant="danger" disabled={typed.trim() !== "DELETE" || busy} onClick={() => void remove()} icon={<Trash2 className="h-4 w-4" />}>
-              {busy ? "Deleting…" : "Delete my account forever"}
-            </Button>
-            <Button
-              onClick={() => {
-                setOpen(false);
-                setTyped("");
-                setError("");
-              }}
-            >
+      <Button variant="danger" className="mt-3" onClick={() => setOpen(true)} icon={<Trash2 className="h-4 w-4" />}>
+        Delete account
+      </Button>
+
+      <Sheet
+        open={open}
+        onClose={close}
+        title="Delete your account?"
+        description={auth.user?.email ? `This permanently deletes ${auth.user.email} and everything in it.` : "This permanently deletes your account and everything in it."}
+        footer={
+          <div className="flex flex-wrap justify-end gap-2.5">
+            <Button onClick={close} disabled={busy}>
               Cancel
             </Button>
+            <Button variant="danger" disabled={!confirmed || busy} onClick={() => void remove()} icon={<Trash2 className="h-4 w-4" />}>
+              {busy ? "Deleting…" : "Delete my account forever"}
+            </Button>
           </div>
+        }
+      >
+        <form
+          className="grid gap-3"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void remove();
+          }}
+        >
+          <ul className="grid gap-1.5 text-sm text-ink-2">
+            <li>• Your tasks, calendar, classes, grades, habits, notes and focus history are erased.</li>
+            <li>• You're signed out on every device, including the app.</li>
+            <li>• You can sign up again later with the same email, starting fresh.</li>
+          </ul>
+          <Field label="Type DELETE to confirm">
+            <TextInput value={typed} onChange={(event) => setTyped(event.target.value)} autoComplete="off" autoCapitalize="characters" spellCheck={false} placeholder="DELETE" />
+          </Field>
           {error ? <Notice tone="rose">{error}</Notice> : null}
-        </div>
-      ) : (
-        <Button variant="danger" className="mt-3" onClick={() => setOpen(true)} icon={<Trash2 className="h-4 w-4" />}>
-          Delete account
-        </Button>
-      )}
+        </form>
+      </Sheet>
     </Card>
   );
 }
