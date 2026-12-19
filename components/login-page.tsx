@@ -2,15 +2,17 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useEffect, useRef, useState } from "react";
 import { ArrowLeft, CalendarDays, Eye, EyeOff, Plus, Sparkles } from "lucide-react";
 import { GoogleButton } from "./google-button";
 import { LogoMark } from "./logo-mark";
+import { TurnstileWidget, type TurnstileHandle } from "./turnstile-widget";
 import { useSupabaseAuth } from "@/lib/auth";
 import { markWelcomed } from "@/lib/app-entry";
 import { parseAuthCallback, RESET_PASSWORD_PATH } from "@/lib/auth-links";
 import { localTimezone } from "@/lib/date-utils";
 import { supabase } from "@/lib/supabase";
+import { CAPTCHA_FAILED_MESSAGE, isCaptchaError } from "@/lib/turnstile";
 import { Button, Field, Notice, Segmented, TextInput } from "./ui";
 
 type AuthMode = "signin" | "signup" | "reset";
@@ -26,6 +28,9 @@ export function LoginPage() {
   const [submitting, setSubmitting] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Supabase requires a Turnstile token for email sign-in, sign-up and reset emails (not for Google or guest mode).
+  const [captchaToken, setCaptchaToken] = useState<string | null>(null);
+  const turnstileRef = useRef<TurnstileHandle>(null);
 
   useEffect(() => {
     if (!auth.loading && auth.user) {
@@ -56,16 +61,25 @@ export function LoginPage() {
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    setSubmitting(true);
     setError(null);
     setMessage(null);
+    if (!captchaToken) {
+      setError("Wait for the security check below to finish, then try again.");
+      return;
+    }
+    setSubmitting(true);
 
     const normalizedEmail = email.trim();
     const normalizedName = displayName.trim().slice(0, 80);
 
     if (mode === "reset") {
-      const { error: resetError } = await supabase.auth.resetPasswordForEmail(normalizedEmail, { redirectTo: `${window.location.origin}${RESET_PASSWORD_PATH}` });
+      const { error: resetError } = await supabase.auth.resetPasswordForEmail(normalizedEmail, { redirectTo: `${window.location.origin}${RESET_PASSWORD_PATH}`, captchaToken });
       setSubmitting(false);
+      turnstileRef.current?.reset();
+      if (isCaptchaError(resetError)) {
+        setError(CAPTCHA_FAILED_MESSAGE);
+        return;
+      }
       // Same message whether or not an account exists, so this form can't be used to find out who has one.
       if (resetError && /rate|security purposes|seconds/i.test(resetError.message)) {
         setError("Too many reset emails were requested. Wait a minute, then try again.");
@@ -87,12 +101,13 @@ export function LoginPage() {
 
     const result =
       mode === "signup"
-        ? await supabase.auth.signUp({ email: normalizedEmail, password, options: { data: { display_name: normalizedName, timezone: localTimezone() } } })
-        : await supabase.auth.signInWithPassword({ email: normalizedEmail, password });
+        ? await supabase.auth.signUp({ email: normalizedEmail, password, options: { data: { display_name: normalizedName, timezone: localTimezone() }, captchaToken } })
+        : await supabase.auth.signInWithPassword({ email: normalizedEmail, password, options: { captchaToken } });
 
     setSubmitting(false);
+    turnstileRef.current?.reset();
     if (result.error) {
-      setError(result.error.message);
+      setError(isCaptchaError(result.error) ? CAPTCHA_FAILED_MESSAGE : result.error.message);
       return;
     }
     if (mode === "signup" && !result.data.session) {
@@ -192,6 +207,7 @@ export function LoginPage() {
                   Forgot password?
                 </button>
               ) : null}
+              <TurnstileWidget ref={turnstileRef} onToken={setCaptchaToken} />
               {error ? <Notice tone="rose">{error}</Notice> : null}
               {message ? <Notice tone="green">{message}</Notice> : null}
               <Button type="submit" variant="primary" size="lg" disabled={submitting}>
